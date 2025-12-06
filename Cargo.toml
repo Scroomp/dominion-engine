@@ -1,0 +1,46 @@
+[package]
+name = "dominion-engine"
+version = "0.1.0"
+edition = "2021"
+description = "Custom MOBA game engine for Dominion-style capture point gameplay"
+authors = ["Dominion Engine Team"]
+
+[dependencies]
+# GPU Rendering - Cross-platform abstraction over Vulkan/Metal/DX12
+wgpu = "24.0"
+
+# Window creation and event handling
+winit = "0.30"
+
+# Async runtime for wgpu initialization
+pollster = "0.4"
+
+# Logging
+env_logger = "0.11"
+log = "0.4"
+
+# Safe casting for GPU buffer data
+bytemuck = { version = "1.21", features = ["derive"] }
+
+# Linear algebra for graphics math
+glam = "0.29"
+
+# glTF model loading (for Blender exports)
+gltf = "1.4"
+
+# Image loading for textures
+image = "0.25"
+
+# Networking - Reliable UDP for multiplayer
+laminar = "0.5"
+
+# Serialization for network messages
+serde = { version = "1", features = ["derive"] }
+bincode = "1"
+
+[profile.dev]
+opt-level = 1  # Faster dev builds with some optimization
+
+[profile.release]
+opt-level = 3
+lto = true     # Link-time optimization for smaller/faster builds
