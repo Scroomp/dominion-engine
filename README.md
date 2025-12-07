@@ -87,4 +87,3 @@ cargo run -- --join 192.168.1.5 --char mystic --team enemy
 ## License
 
 MIT License - do whatever you want with it!
-# dominion-engine

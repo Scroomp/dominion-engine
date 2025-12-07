@@ -381,4 +381,49 @@ impl Mesh {
 
         Self::new(device, &vertices, &indices)
     }
+    
+    /// Create a simple triangle mesh (for cone flash effects)
+    pub fn triangle(
+        device: &Device,
+        p0: [f32; 3],
+        p1: [f32; 3],
+        p2: [f32; 3],
+        color: [f32; 3],
+    ) -> Self {
+        let vertices = vec![
+            Vertex { position: p0, color, tex_coords: [0.0, 0.0] },
+            Vertex { position: p1, color, tex_coords: [1.0, 0.0] },
+            Vertex { position: p2, color, tex_coords: [0.5, 1.0] },
+        ];
+        let indices = vec![0, 1, 2];
+        Self::new(device, &vertices, &indices)
+    }
+    
+    /// Create a 3D line (thin quad) between two points
+    pub fn line_3d(
+        device: &Device,
+        start: [f32; 3],
+        end: [f32; 3],
+        thickness: f32,
+        color: [f32; 3],
+    ) -> Self {
+        // Calculate perpendicular direction for line width
+        let dir = glam::Vec3::from_array(end) - glam::Vec3::from_array(start);
+        let up = glam::Vec3::Y;
+        let perp = dir.cross(up).normalize_or_zero() * (thickness / 2.0);
+        
+        let p0 = glam::Vec3::from_array(start) + perp;
+        let p1 = glam::Vec3::from_array(start) - perp;
+        let p2 = glam::Vec3::from_array(end) - perp;
+        let p3 = glam::Vec3::from_array(end) + perp;
+        
+        let vertices = vec![
+            Vertex { position: p0.to_array(), color, tex_coords: [0.0, 0.0] },
+            Vertex { position: p1.to_array(), color, tex_coords: [0.0, 1.0] },
+            Vertex { position: p2.to_array(), color, tex_coords: [1.0, 1.0] },
+            Vertex { position: p3.to_array(), color, tex_coords: [1.0, 0.0] },
+        ];
+        let indices = vec![0, 1, 2, 0, 2, 3];
+        Self::new(device, &vertices, &indices)
+    }
 }

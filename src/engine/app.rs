@@ -120,6 +120,16 @@ struct AppState {
     mystic_abilities: super::ability::MysticAbilities,
     buff_manager: super::buff::BuffManager,
     tether_manager: super::tether::TetherManager,
+    // Mystic visual effects
+    player_shield: f32,           // Current shield amount
+    player_shield_max: f32,       // Max shield for display
+    cone_flash_timer: f32,        // Timer for Q cone visual (animates 0.0 -> 0.3)
+    cone_flash_direction: Vec3,   // Direction of cone flash
+    active_tether: Option<(Vec3, bool)>,  // (target_pos, is_ally) - None if no tether
+    tether_target_entity: Option<usize>,  // Index of tethered minion
+    tether_timer: f32,            // Timer for tether line visual
+    shield_target_pos: Option<Vec3>, // Position for shield sphere visual
+    shield_sphere_timer: f32,     // Timer for shield sphere animation
     projectiles: ProjectileManager,
     minions: MinionManager,
     spawners: SpawnerManager,
@@ -371,6 +381,16 @@ impl ApplicationHandler for AppHandler {
                 mystic_abilities: super::ability::MysticAbilities::new(),
                 buff_manager: super::buff::BuffManager::new(),
                 tether_manager: super::tether::TetherManager::new(),
+                // Mystic visual effects
+                player_shield: 0.0,
+                player_shield_max: 0.0,
+                cone_flash_timer: 0.0,
+                cone_flash_direction: Vec3::Z,
+                active_tether: None,
+                tether_target_entity: None,
+                tether_timer: 0.0,
+                shield_target_pos: None,
+                shield_sphere_timer: 0.0,
                 projectiles,
                 minions,
                 spawners,
@@ -485,6 +505,35 @@ impl ApplicationHandler for AppHandler {
                 // Update Mystic charge regeneration
                 if state.character.is_mystic() {
                     state.mystic_abilities.update();
+                }
+                
+                // Update Mystic visual effects
+                // Shield decay (3 second duration)
+                if state.player_shield > 0.0 {
+                    let shield_decay = state.player_shield_max / 3.0;  // Decay over 3 seconds
+                    state.player_shield = (state.player_shield - shield_decay * dt).max(0.0);
+                }
+                
+                // Shield sphere visual decay (0.3 sec animation)
+                if state.shield_sphere_timer > 0.0 {
+                    state.shield_sphere_timer -= dt;
+                    if state.shield_sphere_timer <= 0.0 {
+                        state.shield_target_pos = None;
+                    }
+                }
+                
+                // Cone flash decay (animates over 0.25 sec)
+                if state.cone_flash_timer > 0.0 {
+                    state.cone_flash_timer -= dt;
+                }
+                
+                // Tether line decay (0.4 sec)
+                if state.tether_timer > 0.0 {
+                    state.tether_timer -= dt;
+                    if state.tether_timer <= 0.0 {
+                        state.active_tether = None;
+                        state.tether_target_entity = None;
+                    }
                 }
                 
                 // Score tick: 1 point per captured point every SCORE_TICK_INTERVAL seconds
@@ -745,23 +794,36 @@ impl ApplicationHandler for AppHandler {
                 let e_cooldown = state.abilities.blink_cooldown.remaining_ratio();
                 let r_cooldown = state.abilities.ultimate_cooldown.remaining_ratio();
                 
-                // Q ability (skillshot)
+                // Check if Mystic is empowered (for glow effect)
+                let is_empowered = state.character.is_mystic() && state.mystic_abilities.is_empowered;
+                
+                // Q ability (skillshot) - glow bright when empowered
+                let q_color = if is_empowered {
+                    [1.0, 1.0, 0.4]  // Bright yellow glow when empowered
+                } else {
+                    [0.3, 0.6, 0.9]  // Normal blue
+                };
                 hud_rects.extend(create_cooldown_icon(
                     0.42, 0.85,  // x, y
                     0.04,         // size
                     q_cooldown,
-                    [0.3, 0.6, 0.9],  // Blue for Q
+                    q_color,
                 ));
                 
-                // E ability (blink)
+                // E ability (blink/tether) - glow bright when empowered
+                let e_color = if is_empowered {
+                    [1.0, 1.0, 0.4]  // Bright yellow glow when empowered
+                } else {
+                    [0.9, 0.6, 0.3]  // Normal orange
+                };
                 hud_rects.extend(create_cooldown_icon(
                     0.50, 0.85,
                     0.04,
                     e_cooldown,
-                    [0.9, 0.6, 0.3],  // Orange for E
+                    e_color,
                 ));
                 
-                // R ability (ultimate)
+                // R ability (ultimate) - stays purple
                 hud_rects.extend(create_cooldown_icon(
                     0.58, 0.85,
                     0.04,
@@ -798,6 +860,105 @@ impl ApplicationHandler for AppHandler {
                     [0.1, 0.2, 0.1],  // Dark green background
                     [0.2, 0.8, 0.2],  // Bright green fill
                 );
+                
+                // Shield bar (yellow, on top of health bar) - only if player has shield
+                let shield_bar = if state.player_shield > 0.0 {
+                    Some(Mesh::progress_bar(
+                        state.renderer.device(),
+                        [state.player_pos.x, state.player_pos.y + 1.0, state.player_pos.z - 10.0],  // Slightly in front of health
+                        10.0,  // Width
+                        2.0,   // Height
+                        state.player_shield / state.player_shield_max.max(1.0),
+                        [0.3, 0.3, 0.1],  // Dark yellow background
+                        [1.0, 0.9, 0.2],  // Bright yellow fill
+                    ))
+                } else {
+                    None
+                };
+                
+                // Animated cone sweep effect for Mystic Q ability
+                // Line sweeps from left to right edge of cone
+                let cone_flash = if state.cone_flash_timer > 0.0 {
+                    let dir = state.cone_flash_direction;
+                    let pos = state.player_pos;
+                    let range = state.mystic_abilities.config.cone_range;
+                    let half_angle = state.mystic_abilities.config.cone_angle / 2.0;
+                    
+                    // Animation progress: 0.0 = start, 1.0 = end
+                    let max_time = 0.25;
+                    let progress = 1.0 - (state.cone_flash_timer / max_time).clamp(0.0, 1.0);
+                    
+                    // Sweep angle from left (-half_angle) to right (+half_angle)
+                    let sweep_angle = -half_angle + (progress * 2.0 * half_angle);
+                    let sweep_dir = glam::Quat::from_rotation_y(sweep_angle) * dir;
+                    
+                    // Line from player (short) to edge (long), grows with progress
+                    let line_start = pos + Vec3::new(0.0, 0.5, 0.0);
+                    let line_length = range * (0.3 + 0.7 * progress);  // Grows as it sweeps
+                    let line_end = pos + sweep_dir * line_length + Vec3::new(0.0, 0.5, 0.0);
+                    
+                    // Teal color
+                    let color = [0.2, 0.9, 0.8];
+                    
+                    // Create a thin quad for the line
+                    Some(Mesh::line_3d(
+                        state.renderer.device(),
+                        line_start.to_array(),
+                        line_end.to_array(),
+                        0.8,  // Line thickness
+                        color,
+                    ))
+                } else {
+                    None
+                };
+                
+                // Tether line between player and target
+                let tether_line = if state.tether_timer > 0.0 {
+                    if let Some((target_pos, is_ally)) = state.active_tether {
+                        let color = if is_ally {
+                            [0.3, 0.8, 1.0]  // Blue for ally
+                        } else {
+                            [1.0, 0.3, 0.3]  // Red for enemy
+                        };
+                        let start = state.player_pos + Vec3::new(0.0, 3.0, 0.0);
+                        let end = target_pos + Vec3::new(0.0, 3.0, 0.0);
+                        
+                        Some(Mesh::line_3d(
+                            state.renderer.device(),
+                            start.to_array(),
+                            end.to_array(),
+                            0.5,  // Line thickness
+                            color,
+                        ))
+                    } else {
+                        None
+                    }
+                } else {
+                    None
+                };
+                
+                // Shield sphere around target (simple ring representation)
+                let shield_sphere = if state.shield_sphere_timer > 0.0 {
+                    if let Some(target_pos) = state.shield_target_pos {
+                        let alpha = (state.shield_sphere_timer / 0.5).clamp(0.0, 1.0);
+                        // Yellow shield color
+                        let color = [1.0 * alpha, 0.9 * alpha, 0.2 * alpha];
+                        
+                        Some(Mesh::ring(
+                            state.renderer.device(),
+                            [target_pos.x, target_pos.y + 3.0, target_pos.z],
+                            6.0,   // Outer radius
+                            5.0,   // Inner radius
+                            0.5,
+                            16,
+                            color,
+                        ))
+                    } else {
+                        None
+                    }
+                } else {
+                    None
+                };
                 
                 // Create capture point rings (just color-change, no progress fill for now)
                 let ring_meshes: Vec<Mesh> = state.capture_points
@@ -926,6 +1087,10 @@ impl ApplicationHandler for AppHandler {
                     .chain(minion_health_bars.iter())  // Health bars still use basic pipeline
                     .chain(std::iter::once(&player_mesh))
                     .chain(std::iter::once(&player_health_bar))
+                    .chain(shield_bar.iter())  // Yellow shield bar
+                    .chain(cone_flash.iter())  // Mystic Q cone sweep
+                    .chain(tether_line.iter())  // E tether line
+                    .chain(shield_sphere.iter())  // E shield sphere ring
                     .collect();
                 
                 // Update instanced pipeline camera (must match basic pipeline)
@@ -1034,6 +1199,11 @@ impl ApplicationHandler for AppHandler {
                                 }
                                 
                                 state.mystic_abilities.q_cooldown.trigger();
+                                
+                                // Trigger cone flash visual
+                                state.cone_flash_timer = 0.25;  // 250ms sweep animation
+                                state.cone_flash_direction = direction;
+                                
                                 log::info!("Cone blast hit {} enemies!", hit_count);
                             }
                             // Standard skillshot for other characters
@@ -1058,20 +1228,88 @@ impl ApplicationHandler for AppHandler {
                             }
                         }
                     }
-                    // E - Blink ability
+                    // E - Mystic Tether/Shield OR Blink for other characters
                     PhysicalKey::Code(KeyCode::KeyE) => {
-                        if pressed && state.abilities.can_use_blink() {
-                            // Blink in facing direction
-                            let new_pos = state.player_pos + state.player_facing * BLINK_RANGE;
-                            // Apply collision check
-                            state.player_pos = resolve_collision(
-                                state.player_pos,
-                                new_pos,
-                                PLAYER_RADIUS,
-                                &state.walls,
-                            );
-                            state.abilities.blink_cooldown.trigger();
-                            log::info!("Blinked!");
+                        if pressed {
+                            // Mystic E - Tether to target (casts on nearest entity in aim direction)
+                            if state.character.is_mystic() && state.mystic_abilities.e_cooldown.is_ready() {
+                                // Find nearest minion in aim direction
+                                let aim = state.aim_direction;
+                                let pos = state.player_pos;
+                                let range = 80.0;  // Tether range
+                                
+                                let mut best_target: Option<(usize, f32, bool)> = None;  // (idx, dist, is_ally)
+                                
+                                for (i, minion) in state.minions.iter().enumerate() {
+                                    if !minion.is_alive() { continue; }
+                                    
+                                    let to_minion = minion.position() - pos;
+                                    let dist = to_minion.length();
+                                    
+                                    if dist > range { continue; }
+                                    
+                                    // Check if in aim direction (within 60 degree cone)
+                                    let dot = to_minion.normalize_or_zero().dot(aim);
+                                    if dot > 0.5 {  // ~60 degree cone
+                                        let is_ally = minion.team() == Team::Ally;
+                                        match best_target {
+                                            None => best_target = Some((i, dist, is_ally)),
+                                            Some((_, prev_dist, _)) if dist < prev_dist => {
+                                                best_target = Some((i, dist, is_ally));
+                                            }
+                                            _ => {}
+                                        }
+                                    }
+                                }
+                                
+                                if let Some((target_idx, _, is_ally)) = best_target {
+                                    let target_pos = state.minions.iter().nth(target_idx)
+                                        .map(|m| m.position())
+                                        .unwrap_or(pos);
+                                    
+                                    let was_empowered = state.mystic_abilities.consume_empower();
+                                    
+                                    if is_ally {
+                                        // Shield ally - give player shield instead for now
+                                        let shield_amount = if was_empowered { 40.0 } else { 25.0 };
+                                        state.player_shield = shield_amount;
+                                        state.player_shield_max = shield_amount;
+                                        // Shield sphere visual on target
+                                        state.shield_target_pos = Some(target_pos);
+                                        state.shield_sphere_timer = 0.5;  // 0.5 sec sphere animation
+                                        log::info!("Shielded for {}!", shield_amount);
+                                    } else {
+                                        // Damage enemy
+                                        let damage = if was_empowered { 30.0 } else { 15.0 };
+                                        if let Some(minion) = state.minions.get_mut(target_idx) {
+                                            minion.take_damage(damage);
+                                        }
+                                        log::info!("Tether damage {}!", damage);
+                                    }
+                                    
+                                    // Set tether line visual
+                                    state.active_tether = Some((target_pos, is_ally));
+                                    state.tether_target_entity = Some(target_idx);
+                                    state.tether_timer = 0.4;  // 0.4 sec tether line
+                                    state.mystic_abilities.e_cooldown.trigger();
+                                } else {
+                                    log::info!("No target in range!");
+                                }
+                            }
+                            // Other characters - Blink
+                            else if state.abilities.can_use_blink() {
+                                // Blink in facing direction
+                                let new_pos = state.player_pos + state.player_facing * BLINK_RANGE;
+                                // Apply collision check
+                                state.player_pos = resolve_collision(
+                                    state.player_pos,
+                                    new_pos,
+                                    PLAYER_RADIUS,
+                                    &state.walls,
+                                );
+                                state.abilities.blink_cooldown.trigger();
+                                log::info!("Blinked!");
+                            }
                         }
                     }
                     // R - Ultimate ability (wide slow skillshot) or Mystic Empower
